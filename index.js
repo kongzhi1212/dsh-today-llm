@@ -258,22 +258,28 @@ export function apply(ctx, rawConfig) {
   // would make the two POST endpoints unreachable over real HTTP even though
   // calling the resource directly in a test appears to work.
   //
-  // Each one passes the host's own admission check first, so an unauthenticated
-  // request is refused exactly as it would be on any other Host route. `admit`
-  // takes the raw request, the same way the /api carrier uses it.
+  // `auth: 'required'` is the Host's own admission check, run by the web server
+  // before a handler is dispatched: an unauthenticated request is refused
+  // exactly as it would be on any other Host route, with the web server's own
+  // 401/403 and `cache-control: no-store`.
+  //
+  // Do NOT also call `connection.admit(req)` inside the handler. It looks like
+  // the same check, but `admit()` reads `connection.authentication`, a service
+  // this plugin never injects, so Cordis throws
+  // `cannot get property "connection.authentication" without inject`.
+  // Because that call used to sit OUTSIDE this try block, the throw escaped the
+  // handler, the web server's dispatch catch answered a bare HTTP 400 with an
+  // empty body, and the Settings page could only say
+  // "状态接口返回了 HTTP 400" — no JSON, no reason. `auth: 'required'` above is
+  // the whole admission check this route needs.
+  //
+  // The body also stays inside the try: a malformed POST is reported as data,
+  // which is the page's whole job — saying why nothing works.
   const serve = (path, handle) => ctx.effect(() => ctx.webServer.register({
     kind: 'exact',
     path,
+    auth: 'required',
     handler: async (req, res) => {
-      const connection = ctx.get('connection')
-      if (connection !== undefined) {
-        const admission = connection.admit(req)
-        if (admission !== undefined && 'rejection' in admission) {
-          res.writeHead(admission.rejection, { 'content-type': 'text/plain; charset=utf-8' })
-          res.end(admission.rejection === 401 ? 'unauthorized' : 'forbidden')
-          return
-        }
-      }
       try {
         const body = req.method === 'POST' ? await readJsonBody(req) : undefined
         sendJson(res, 200, await handle({ method: req.method, body }))
